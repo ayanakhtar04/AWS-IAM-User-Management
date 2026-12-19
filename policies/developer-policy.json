@@ -1,0 +1,43 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ComputeAndStorageForDevWork",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:Describe*",
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+        "ec2:RebootInstances",
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketLocation",
+        "lambda:Get*",
+        "lambda:List*",
+        "lambda:UpdateFunctionCode",
+        "lambda:InvokeFunction",
+        "logs:Describe*",
+        "logs:Get*",
+        "logs:FilterLogEvents",
+        "cloudwatch:Describe*",
+        "cloudwatch:Get*",
+        "cloudwatch:List*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadWriteDevBucketsOnly",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": ["arn:aws:s3:::dev-*", "arn:aws:s3:::dev-*/*"]
+    },
+    {
+      "Sid": "OnlyTouchDevTaggedInstances",
+      "Effect": "Deny",
+      "Action": ["ec2:StartInstances", "ec2:StopInstances", "ec2:RebootInstances"],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": { "aws:ResourceTag/Environment": "dev" }
+      }
+    }
+  ]
+}

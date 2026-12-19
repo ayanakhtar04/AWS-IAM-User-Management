@@ -1,176 +1,85 @@
-import { CodeBlock } from '@site/src/components/CodeBlock';
+# AWS IAM Role-Based Access Control (RBAC)
 
-# AWS IAM User Management – Role-Based Access Control (RBAC)
+![AWS](https://img.shields.io/badge/AWS-IAM-FF9900?logo=amazonaws&logoColor=white)
+![Bash](https://img.shields.io/badge/Bash-AWS%20CLI-4EAA25?logo=gnubash&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
-This project demonstrates how to implement a **Role-Based Access Control (RBAC)** system in AWS using **IAM (Identity and Access Management)**. It includes secure creation and management of users, groups, roles, and policies, along with monitoring and auditing configurations.
+A least-privilege access model for an AWS account, built with IAM groups and customer-managed JSON
+policies and provisioned entirely with the AWS CLI. MFA is enforced by policy, old access keys are
+flagged for rotation, and CloudTrail plus AWS Config record every privilege change.
 
----
+## Architecture
 
-## 📌 Features
+```
+                 ┌──────────────────────── AWS account ────────────────────────┐
+                 │                                                             │
+  IAM users ───► │  Admins ─────────► AdminPolicy (all actions, MFA required)  │
+                 │  Developers ─────► DeveloperPolicy (EC2/Lambda/S3 dev-*)    │
+                 │  ReadOnlyUsers ──► ReadOnlyPolicy (Describe/Get/List)       │
+                 │        └── every group ──► EnforceMFAPolicy                 │
+                 │                                                             │
+                 │  CloudTrail (multi-region) ─┐                               │
+                 │  AWS Config (all resources) ┴──► S3 audit bucket            │
+                 └─────────────────────────────────────────────────────────────┘
+```
 
-- ✅ RBAC model with IAM users, groups, and roles  
-- ✅ Fine-grained access control using IAM policies  
-- ✅ Enforced security best practices (MFA, access key rotation)  
-- ✅ Logging and auditing with AWS CloudTrail and AWS Config  
+## What's in the repo
 
----
+```
+policies/
+├── admin-policy.json          # Full access, only when signed in with MFA
+├── developer-policy.json      # Day-to-day dev work, limited to dev-* buckets and Environment=dev instances
+├── read-only-policy.json      # Describe / Get / List on core services
+└── enforce-mfa-policy.json    # Denies everything except MFA setup until the user signs in with MFA
+scripts/
+├── setup-iam.sh               # Creates policies and groups, attaches them, sets the password policy (idempotent)
+├── check-access-key-age.sh    # Lists active access keys older than N days (default 90) for rotation
+└── enable-auditing.sh         # Creates a private S3 bucket, a multi-region CloudTrail trail and an AWS Config recorder
+```
 
-## 🔧 Prerequisites
+## Design decisions
 
-- AWS account with administrator access  
-- AWS CLI installed and configured  
-- IAM permissions to create users, roles, and policies  
-- Basic knowledge of AWS IAM and security  
+- **Groups, not per-user policies.** Permissions are attached only to groups, so moving someone between
+  roles is a single `add-user-to-group` / `remove-user-from-group` call.
+- **Least privilege for developers.** Developers can start and stop EC2 instances only when they are
+  tagged `Environment=dev` (explicit `Deny` with `aws:ResourceTag`), and can write only to `dev-*` buckets.
+- **MFA enforced in policy.** `enforce-mfa-policy.json` uses `NotAction` + `aws:MultiFactorAuthPresent`, so a
+  new user can set up their MFA device and change their password, but nothing else, until they sign in with MFA.
+- **Credential hygiene.** Account password policy: 14+ characters, 90-day expiry, last 5 passwords
+  cannot be reused. `check-access-key-age.sh` flags keys older than 90 days.
+- **Auditability.** CloudTrail log-file validation is on, and the audit bucket blocks all public access.
 
----
+## How to run it
 
-## 🚀 Project Structure
+Prerequisites: AWS CLI v2 configured with an administrator profile, and `bash`.
 
-<CodeBlock language="bash">{`
-aws-iam-rbac/
-├── policies/
-│   ├── admin-policy.json
-│   ├── dev-policy.json
-│   └── read-only-policy.json
-├── setup-iam.sh         # Bash script to automate setup (optional)
-└── README.mdx
-`}</CodeBlock>
+```bash
+# 1. Policies, groups, password policy
+./scripts/setup-iam.sh
 
----
+# 2. Add users to groups
+aws iam create-user --user-name jane.dev
+aws iam add-user-to-group --user-name jane.dev --group-name Developers
 
-## 📁 Step-by-Step Guide
+# 3. Turn on auditing (bucket name must be globally unique)
+./scripts/enable-auditing.sh my-iam-audit-logs-123456 us-east-1
 
-### Step 1: 🛠️ Create IAM Groups
+# 4. Check for keys that need rotating
+./scripts/check-access-key-age.sh 90
+```
 
-<CodeBlock language="bash">{`
-aws iam create-group --group-name Admins
-aws iam create-group --group-name Developers
-aws iam create-group --group-name ReadOnlyUsers
-`}</CodeBlock>
+## Verifying it works
 
----
+- Sign in as a Developers user **without** MFA: every action except MFA setup returns `AccessDenied`.
+- With MFA: `aws ec2 stop-instances` works on an `Environment=dev` instance and fails on any other.
+- CloudTrail → Event history shows `AttachGroupPolicy`, `AddUserToGroup` and other IAM events.
+- AWS Config → Resources shows the timeline of each IAM group and policy.
 
-### Step 2: 📝 Create IAM Policies
+## Clean up
 
-**Example**: `admin-policy.json`
+Detach the policies from the groups, delete the users, groups and policies, stop the Config recorder,
+delete the trail, then empty and delete the audit bucket.
 
-<CodeBlock language="json">{`
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Action": "*",
-    "Resource": "*"
-  }]
-}
-`}</CodeBlock>
+## License
 
-**Create the policy using CLI:**
-
-<CodeBlock language="bash">{`
-aws iam create-policy \\
-  --policy-name AdminPolicy \\
-  --policy-document file://policies/admin-policy.json
-`}</CodeBlock>
-
-Repeat this step for `dev-policy.json` and `read-only-policy.json`.
-
----
-
-### Step 3: 🔗 Attach Policies to Groups
-
-<CodeBlock language="bash">{`
-aws iam attach-group-policy \\
-  --group-name Admins \\
-  --policy-arn arn:aws:iam::<YOUR_ACCOUNT_ID>:policy/AdminPolicy
-
-aws iam attach-group-policy \\
-  --group-name Developers \\
-  --policy-arn arn:aws:iam::<YOUR_ACCOUNT_ID>:policy/DevPolicy
-`}</CodeBlock>
-
----
-
-### Step 4: 👥 Create IAM Users and Add to Groups
-
-<CodeBlock language="bash">{`
-aws iam create-user --user-name JohnAdmin
-aws iam add-user-to-group --user-name JohnAdmin --group-name Admins
-
-aws iam create-user --user-name JaneDev
-aws iam add-user-to-group --user-name JaneDev --group-name Developers
-`}</CodeBlock>
-
----
-
-### Step 5: 🔐 Enforce MFA and Security
-
-Enable MFA on each user via AWS Console or CLI.
-
-**Policy to enforce MFA:**
-
-<CodeBlock language="json">{`
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Deny",
-    "Action": "*",
-    "Resource": "*",
-    "Condition": {
-      "BoolIfExists": {
-        "aws:MultiFactorAuthPresent": "false"
-      }
-    }
-  }]
-}
-`}</CodeBlock>
-
----
-
-### Step 6: 🔍 Monitor IAM Activity with CloudTrail and AWS Config
-
-#### Enable CloudTrail
-
-- Open AWS Console → CloudTrail → Create Trail  
-- Enable logging for all regions  
-
-#### Enable AWS Config
-
-- Select all resource types to record  
-- Set up SNS notifications and S3 bucket for delivery (optional)  
-
----
-
-## 📜 Best Practices Followed
-
-- Principle of least privilege  
-- Regular access key rotation  
-- Use of roles over static credentials  
-- MFA enforcement  
-- Continuous monitoring and auditing  
-
----
-
-## 🧰 Optional Automation
-
-You can automate the setup using a bash script `setup-iam.sh` using the AWS CLI commands listed above.
-
----
-
-## 📚 Resources
-
-- [AWS IAM Documentation](https://docs.aws.amazon.com/IAM/latest/UserGuide/introduction.html)  
-- [AWS CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-user-guide.html)  
-- [AWS Config](https://docs.aws.amazon.com/config/latest/developerguide/)  
-
----
-
-## 🤝 Contributing
-
-Fork the repo and submit a PR to improve automation, structure, or security.
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License.
+MIT
